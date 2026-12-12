@@ -44,10 +44,11 @@ Repository = "https://github.com/StepSaz/grok-bot-outbox-kit"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["client*"]
+include = ["client*", "schema*"]
 
 [tool.setuptools.package-data]
 client = ["py.typed"]
+schema = ["*.json", "*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

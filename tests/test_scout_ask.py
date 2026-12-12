@@ -183,6 +183,35 @@ def test_run_mock_rejects_spoofed_file(tmp_path):
         scout_ask.verify_result_markdown(spoofed, payload["request_id"])
 
 
+def test_mock_preserves_numeric_request_id_and_colon_source(tmp_path):
+    outbox = tmp_path / "outbox"
+    code = scout_ask.main(
+        [
+            "--mock",
+            "--mock-outbox",
+            str(outbox),
+            "--request-id",
+            "12345678",
+            "--task",
+            "Numeric id probe",
+            "--sources",
+            "example: hints",
+        ]
+    )
+    assert code == 0
+    written = (outbox / "results" / "12345678.md").read_text(encoding="utf-8")
+    result = scout_ask.verify_result_markdown(written, "12345678")
+    assert result.request_id == "12345678"
+    assert result.meta["sources_checked"] == ["example: hints"]
+
+
+def test_load_json_schema_from_packaged_resources():
+    schema = scout_ask.load_json_schema("request.schema.json")
+    assert schema["title"] == "ScoutWebhookRequest"
+    front = scout_ask.load_json_schema("result-frontmatter.schema.json")
+    assert front["title"] == "ScoutResultFrontMatter"
+
+
 def test_live_mode_requires_env(monkeypatch):
     monkeypatch.delenv("GROK_SCOUT_WEBHOOK_URL", raising=False)
     monkeypatch.delenv("GROK_SCOUT_WEBHOOK_KEY", raising=False)

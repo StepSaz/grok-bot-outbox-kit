@@ -18,6 +18,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -47,15 +48,35 @@ def kit_root() -> Path:
 
 
 def schema_path(name: str) -> Path:
-    path = kit_root() / "schema" / name
-    if not path.is_file():
-        raise ScoutClientError(f"Schema not found: {path}")
-    return path
+    env = os.environ.get("SCOUT_KIT_ROOT")
+    candidates = []
+    if env:
+        candidates.append(Path(env).resolve() / "schema" / name)
+    candidates.append(kit_root() / "schema" / name)
+    for path in candidates:
+        if path.is_file():
+            return path
+    raise ScoutClientError(f"Schema not found: {name}")
 
 
 def load_json_schema(name: str) -> dict[str, Any]:
-    with schema_path(name).open(encoding="utf-8") as fh:
-        return json.load(fh)
+    env = os.environ.get("SCOUT_KIT_ROOT")
+    candidates = []
+    if env:
+        candidates.append(Path(env).resolve() / "schema" / name)
+    candidates.append(kit_root() / "schema" / name)
+    for path in candidates:
+        if path.is_file():
+            with path.open(encoding="utf-8") as fh:
+                return json.load(fh)
+    try:
+        packaged = resources.files("schema").joinpath(name)
+        if packaged.is_file():
+            with packaged.open(encoding="utf-8") as fh:
+                return json.load(fh)
+    except (ModuleNotFoundError, FileNotFoundError, OSError):
+        pass
+    raise ScoutClientError(f"Schema not found: {name}")
 
 
 def validate_request(payload: dict[str, Any]) -> dict[str, Any]:
@@ -318,16 +339,22 @@ def verify_result_markdown(markdown: str, expected_request_id: str) -> ScoutResu
 def render_mock_result(payload: dict[str, Any]) -> str:
     completed = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     sources = payload.get("sources") or ["https://news.ycombinator.com/"]
-    sources_yaml = "\n".join(f"  - {s}" for s in sources)
     task = payload["task"]
-    request_id = payload["request_id"]
+    request_id = str(payload["request_id"])
+    front_matter = yaml.safe_dump(
+        {
+            "request_id": request_id,
+            "status": "ok",
+            "completed_at": completed,
+            "sources_checked": list(sources),
+        },
+        sort_keys=False,
+        allow_unicode=True,
+        default_style='"',
+    )
     return (
         f"---\n"
-        f"request_id: {request_id}\n"
-        f"status: ok\n"
-        f'completed_at: "{completed}"\n'
-        f"sources_checked:\n"
-        f"{sources_yaml}\n"
+        f"{front_matter}"
         f"---\n\n"
         f"## Answer\n\n"
         f"MOCK MODE: local end-to-end simulation with zero external network calls. "
