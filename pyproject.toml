@@ -36,6 +36,7 @@ dev = [
 
 [project.scripts]
 scout-ask = "client.scout_ask:main"
+scout-outbox-write = "client.outbox_write:main"
 
 [project.urls]
 Homepage = "https://github.com/StepSaz/grok-bot-outbox-kit"

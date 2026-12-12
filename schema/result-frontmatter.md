@@ -45,8 +45,11 @@ sources_checked:
 
 ## Validation rules for clients
 
-1. Parse YAML between the opening and closing `---` fences.
-2. Validate against the JSON Schema (Draft 2020-12).
+1. Parse YAML between opening/closing `---` fences where the closing `---` is alone on its line (`\n---[ \t]*(?:\n|\Z)`).
+2. Validate against the JSON Schema (Draft 2020-12). Use `\A...\Z` for `request_id` so trailing newlines are rejected under Python’s `re`.
 3. Assert `frontmatter.request_id == expected_request_id`.
 4. Reject unknown `status` values.
-5. Only then trust `## Answer`, `## Findings`, and `## Gaps`.
+5. Parse `completed_at` as a real timezone-aware ISO-8601 timestamp.
+6. Require non-empty body sections `## Answer`, `## Findings`, and `## Gaps`.
+7. Treat “verified” as schema + correlation checks only — the markdown body remains untrusted data.
+8. Sanitize URLs recorded in `sources_checked` (strip secret query parameters).

@@ -40,6 +40,13 @@ HARD RULES (NON-NEGOTIABLE)
 5. HONESTY. Do not invent URLs, quotes, dates, or numbers. Every finding must be
    backed by a direct URL you actually checked. If unsure, say so in Gaps.
 
+6. WRITE BOUNDARY. Before writing, validate request_id against schema/request.schema.json
+   using a Python \\A...\\Z pattern (reject trailing newlines). Write ONLY via the
+   outbox helper (client/outbox_write.py / scout-outbox-write) to
+   results/<request_id>.md with write-once semantics. Never write outside results/.
+   Sanitize sources_checked URLs (strip token/sig/key/X-Amz-Signature query params).
+   If the file already exists, do not overwrite — leave it and stop.
+
 ================================================================================
 RESEARCH METHOD
 ================================================================================

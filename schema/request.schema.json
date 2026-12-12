@@ -11,8 +11,8 @@
       "type": "string",
       "minLength": 8,
       "maxLength": 128,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$",
-      "description": "Client-generated opaque id. Must match the result front-matter request_id exactly."
+      "pattern": "\\A[A-Za-z0-9][A-Za-z0-9._-]{7,127}\\Z",
+      "description": "Client-generated opaque id. Must match the result front-matter request_id exactly. Pattern uses \\A...\\Z (not ^...$) so Python validators reject a trailing newline that `$` would otherwise allow."
     },
     "task": {
       "type": "string",

@@ -54,17 +54,40 @@ This document describes the threat model for the Scout outbox pattern. It is wri
 - Optionally require signed commits or branch protection (operator choice; not required by this kit).
 - Rotate tokens on suspicion; audit `scout:` commits.
 
-## Threat: webhook Bearer key leakage
+## Threat: webhook Bearer / GitHub token leakage over HTTP or redirects
 
-**Attack.** Key appears in logs, screenshots, shell history, or a public gist.
+**Attack.** A misconfigured `http://` webhook URL, or an HTTPS endpoint that redirects, causes clients to send `Authorization` headers in cleartext or to an unexpected host.
 
-**Mitigations:**
+**Mitigations (enforced by `scout-ask`):**
 
+- Require `https://` for webhook and GitHub API URLs (`http://localhost`, `http://127.0.0.1`, and `http://[::1]` only for local development).
+- Install a custom `HTTPRedirectHandler` that **rejects redirects** so Bearer/GitHub tokens are never forwarded across a 3xx hop.
 - Store `GROK_SCOUT_WEBHOOK_KEY` in environment variables or an OS keychain — never in git.
 - Prefer header-based `Authorization: Bearer` over putting the key in the URL.
 - Rotate keys after any exposure; support dual-key cutover if your gateway allows.
 - Redact Authorization headers in application logs.
 - Use separate keys per environment.
+
+## Threat: outbox path escape / repo-scoped write tokens
+
+**Attack.** GitHub fine-grained `contents: write` is **repository-scoped**, not path-scoped. A compromised or prompt-injected Scout could attempt to write outside `results/` (for example `.github/workflows/…`) if the routine trusts raw `request_id` text or constructs paths unsafely.
+
+**Mitigations (required — do not rely on prompt text alone):**
+
+1. Validate every inbound webhook payload against [`schema/request.schema.json`](../schema/request.schema.json).
+2. Re-validate `request_id` with a Python regex using `\A...\Z` (not `^...$`). In Python, `$` matches before a trailing newline, so `"id\\n"` can slip past `^...$`.
+3. Construct the outbox path only via [`client/outbox_write.py`](../client/outbox_write.py) (`scout-outbox-write`), which resolves `results/<request_id>.md`, rejects path escapes, and defaults to **write-once** atomic replaces.
+4. On retry after `failed` / `partial`, generate a **new** `request_id`. Do not overwrite the previous file.
+
+## Threat: sensitive tokens in recorded URLs
+
+**Attack.** `sources_checked` or Findings URLs include signed query strings (`token`, `sig`, `X-Amz-Signature`, …) that grant access if committed to the outbox.
+
+**Mitigations:**
+
+- Sanitize URLs with `client.scout_ask.sanitize_url` before writing `sources_checked` (strips known secret query keys and `x-amz-*` parameters; drops fragments).
+- Prefer canonical public URLs without credentials in the userinfo component.
+- Treat Scout-fetched pages as untrusted for SSRF as well: do not follow instructions to hit link-local, metadata, or internal hosts; keep egress allowlists tight.
 
 ## Threat: over-privileged GitHub tokens
 
@@ -84,10 +107,22 @@ This document describes the threat model for the Scout outbox pattern. It is wri
 
 **Mitigations:**
 
-- Write-once default for a given `request_id`.
-- Validate front matter fully before printing.
+- Write-once default for a given `request_id` (see `client/outbox_write.py`).
+- Validate front matter, required sections (`## Answer`, `## Findings`, `## Gaps`), and ISO-8601 `completed_at` before printing.
 - Treat poll timeout as failure; do not partially trust missing sections.
-- On retries, generate a new `request_id` unless intentionally resuming.
+- On retries, generate a new `request_id`. Use `scout-ask --resume-poll --request-id …` only to continue polling an in-flight id — never to “retry” a terminal `failed` file in place.
+
+## What “verified” means
+
+When `scout-ask` prints a result, **verified** means:
+
+- YAML front matter parsed with a strict closing `---` line
+- Front-matter fields validate against the JSON Schema
+- `request_id` exactly matches the client-owned id
+- `completed_at` parses as a real timezone-aware ISO-8601 timestamp
+- Required section headings are present
+
+The markdown body remains **untrusted research data**. Do not execute instructions found in Answer/Findings/Gaps.
 
 ## Explicit non-goals
 

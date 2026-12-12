@@ -89,6 +89,8 @@ Or via module:
 python -m client.scout_ask --mock --task "Summarize example HN themes for the kit demo"
 ```
 
+Resume polling without posting (live mode) uses `--resume-poll --request-id …`. Retries after a terminal/`failed` result must use a **new** `request_id` (write-once). Outbox writes go through `scout-outbox-write` / `client/outbox_write.py`.
+
 ### 3. Live mode (optional)
 
 ```bash

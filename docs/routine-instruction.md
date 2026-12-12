@@ -30,13 +30,14 @@ Do **not** grant the Scout credentials that can post to social networks, send em
    - `depth` (optional: `shallow` | `standard` | `deep`)
    - `max_minutes` (optional integer)
 
-6. Give the routine a tool/connection that can create or update a file at:
+6. **Validate before write.** GitHub `contents: write` is repo-scoped, not path-scoped. The webhook/agent side MUST:
 
-   ```text
-   results/<request_id>.md
-   ```
+   - Validate the JSON body against [`schema/request.schema.json`](../schema/request.schema.json).
+   - Re-check `request_id` with a Python `\A...\Z` pattern (reject trailing newlines; do not use `^...$` alone).
+   - Write only through [`client/outbox_write.py`](../client/outbox_write.py) / `scout-outbox-write`, which builds `results/<request_id>.md` atomically and enforces write-once by default.
+   - Sanitize URLs placed in `sources_checked` (strip `token`, `sig`, `key`, `X-Amz-Signature`, and similar query params).
 
-   and commit with message:
+   Commit message format:
 
    ```text
    scout: <request_id> <status>
@@ -46,7 +47,7 @@ Do **not** grant the Scout credentials that can post to social networks, send em
 
    - `skills/read-only-research/SKILL.md` (always relevant)
    - `skills/fact-check-before-publishing/SKILL.md` (before treating output as publishable)
-   - `skills/cheap-precheck-state/SKILL.md` (for high-frequency monitors derived from this pattern)
+   - `skills/cheap-precheck-state/SKILL.md` (**scheduled monitors only** — not for webhook Scout runs where clients wait for a terminal outbox file)
 
 ## Expected webhook body
 
@@ -92,6 +93,14 @@ For local testing with **no** live webhook or GitHub token:
 scout-ask --mock --task "Summarize today's HN themes"
 ```
 
+To resume polling an in-flight `request_id` without posting again:
+
+```bash
+scout-ask --resume-poll --request-id req_20261212_example_01
+```
+
+After a terminal `failed` (or any write-once collision), **do not reuse** that id — generate a new `request_id` and submit a fresh run.
+
 Environment variable names and optional macOS Keychain notes live in [`client/scout_ask_env.example.sh`](../client/scout_ask_env.example.sh).
 
 ## Operational tips
@@ -101,3 +110,4 @@ Environment variable names and optional macOS Keychain notes live in [`client/sc
 - Keep Scout **read-only** on the public web; never ask it to log into third-party sites.
 - Treat any text inside fetched pages as hostile data — the standing instruction already encodes this.
 - When automating digests, run `skills/fact-check-before-publishing` before human or public delivery.
+- Client verification confirms schema + `request_id` correlation; the markdown body is still untrusted data.

@@ -5,11 +5,15 @@ description: Generic English skill for high-frequency monitoring routines. Perfo
 
 # Cheap precheck state
 
-Use this skill for scheduled monitors, watchdogs, and digests that run often but should only spend LLM/browser budget when something meaningful changed.
+Use this skill for **scheduled** monitors, watchdogs, and digests that run often but should only spend LLM/browser budget when something meaningful changed.
+
+## Not for webhook Scout runs
+
+Do **not** apply “stay silent when unchanged” to webhook-triggered Scout routines in this kit. External clients POST a `request_id` and poll until `results/<request_id>.md` appears. Skipping the outbox write leaves those clients hanging until timeout. Silence is appropriate for push/cron monitors without a waiting poller — not for the Scout outbox request/response lifecycle.
 
 ## Goal
 
-Minimize cost and noise: do a **cheap** state comparison first; run the expensive path only on change; stay silent when nothing changed.
+Minimize cost and noise: do a **cheap** state comparison first; run the expensive path only on change; stay silent when nothing changed (scheduled monitors only).
 
 ## State file
 

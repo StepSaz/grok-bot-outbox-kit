@@ -18,10 +18,13 @@
 #                               grok-outbox-repo
 #                               github-token
 
+# Webhook URL must be https:// (http://localhost is allowed only for local dev).
+# scout-ask refuses HTTP redirects so Authorization is never forwarded.
 export GROK_SCOUT_WEBHOOK_URL="https://example.invalid/hooks/scout"
 export GROK_SCOUT_WEBHOOK_KEY="replace-with-shared-secret"
 export GROK_OUTBOX_REPO="example-org/scout-outbox"
 export GITHUB_TOKEN="replace-with-read-only-github-token"
+# Optional: export GROK_SCOUT_POLL_SECONDS=120
 
 # Optional macOS Keychain fallback (no-op on Linux/Windows):
 # export GROK_SCOUT_KEYCHAIN=1

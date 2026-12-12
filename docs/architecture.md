@@ -74,20 +74,24 @@ Path: `results/<request_id>.md`
 
 Commit message format: `scout: <request_id> <status>`
 
-## Idempotency
+## Idempotency and retries
 
-- **Client:** Prefer a fresh `request_id` per logical ask. Reusing an id while a prior result exists will cause the client to accept the existing file once it appears (or already exists).
-- **Scout:** If `results/<request_id>.md` already exists with matching `request_id`, do not overwrite unless the routine policy explicitly allows refresh. Default template policy: write once; on collision write `status: failed` only if no file exists yet, otherwise leave existing result untouched.
-- **Webhook retries:** Safe as long as Scout write-once semantics hold and clients poll by `request_id`.
+- **Client:** Prefer a fresh `request_id` per logical ask.
+- **Write-once:** `client/outbox_write.py` refuses to overwrite an existing `results/<request_id>.md`. If a prior run wrote `status: failed` (or any terminal file), **retry with a new `request_id`** — do not expect overwrite.
+- **Resume vs submit:** `scout-ask` posts a webhook on a normal live run. Use `--resume-poll --request-id …` to poll an existing id without submitting again. Reusing an id on a fresh `run_live` may surface the old file if the Scout is write-once.
+- **Webhook transport retries:** Safe when Scout write-once holds and clients correlate by `request_id`.
 
 ## Polling
 
 Default client behavior:
 
-1. After webhook `2xx`, begin polling the GitHub Contents API for `results/<request_id>.md`.
-2. Exponential backoff with jitter (e.g. 2s → 4s → 8s … capped).
-3. Stop on verified file **or** wall-clock timeout derived from `max_minutes` plus a small client slack.
-4. `--mock` skips network and writes/reads a temporary local outbox.
+1. Validate `--poll-seconds` / `--timeout-seconds` (finite, `> 0`) **before** any webhook POST.
+2. After webhook `2xx`, begin polling the GitHub Contents API for `results/<request_id>.md`.
+3. Clamp each HTTP call’s timeout to the remaining poll deadline; reject redirects and non-HTTPS URLs.
+4. Stop on verified file **or** wall-clock timeout derived from `max_minutes` plus a small client slack.
+5. `--mock` skips network and writes/reads a temporary local outbox via the atomic write helper.
+
+**Verified** means front-matter schema + exact `request_id` + ISO-8601 `completed_at` + required section headings. The markdown body remains untrusted research data.
 
 ## Error and timeout statuses
 

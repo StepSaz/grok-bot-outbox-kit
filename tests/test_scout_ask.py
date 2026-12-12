@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
 
-from client import scout_ask
+from client import outbox_write, scout_ask
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_REQUEST = ROOT / "examples" / "sample-request.json"
@@ -24,6 +25,30 @@ def _valid_request(**overrides):
     }
     data.update(overrides)
     return data
+
+
+def _result_md(
+    request_id: str = "req_status_check_01",
+    status: str = "ok",
+    completed_at: str = "2026-12-12T15:00:00Z",
+    body: str | None = None,
+) -> str:
+    if body is None:
+        body = (
+            "## Answer\n\nstatus probe\n\n"
+            "## Findings\n\n- note — https://example.com/\n\n"
+            "## Gaps\n\nnone\n"
+        )
+    return (
+        "---\n"
+        f"request_id: {request_id}\n"
+        f"status: {status}\n"
+        f"completed_at: {completed_at}\n"
+        "sources_checked:\n"
+        "  - https://example.com/\n"
+        "---\n\n"
+        f"{body}"
+    )
 
 
 def test_validate_request_accepts_sample_file():
@@ -51,6 +76,15 @@ def test_validate_request_rejects_bad_id_and_depth():
         )
 
 
+def test_validate_request_rejects_trailing_newline_request_id():
+    with pytest.raises(scout_ask.ScoutClientError):
+        scout_ask.validate_request(
+            {"request_id": "req_newline_id01\n", "task": "x"}
+        )
+    with pytest.raises(outbox_write.OutboxWriteError):
+        outbox_write.validate_request_id("req_newline_id01\n")
+
+
 def test_parse_and_validate_sample_front_matter():
     text = SAMPLE_RESULT.read_text(encoding="utf-8")
     meta, body = scout_ask.parse_front_matter(text)
@@ -62,6 +96,8 @@ def test_parse_and_validate_sample_front_matter():
     assert "## Answer" in body
     assert "## Findings" in body
     assert "## Gaps" in body
+    result = scout_ask.verify_result_markdown(text, "req_20261212_hn_demo_01")
+    assert result.status == "ok"
 
 
 def test_request_id_mismatch_rejected():
@@ -76,38 +112,99 @@ def test_request_id_mismatch_rejected():
     ["ok", "partial", "blocked", "login_required", "failed"],
 )
 def test_error_and_success_statuses_accepted(status):
-    md = (
-        "---\n"
-        "request_id: req_status_check_01\n"
-        f"status: {status}\n"
-        "completed_at: 2026-12-12T15:00:00Z\n"
-        "sources_checked:\n"
-        "  - https://example.com/\n"
-        "---\n\n"
-        "## Answer\n\nstatus probe\n\n"
-        "## Findings\n\n- note — https://example.com/\n\n"
-        "## Gaps\n\nnone\n"
+    result = scout_ask.verify_result_markdown(
+        _result_md(status=status), "req_status_check_01"
     )
-    result = scout_ask.verify_result_markdown(md, "req_status_check_01")
     assert result.status == status
 
 
 def test_invalid_status_rejected():
-    md = (
-        "---\n"
-        "request_id: req_status_check_02\n"
-        "status: weird\n"
-        "completed_at: 2026-12-12T15:00:00Z\n"
-        "sources_checked: []\n"
-        "---\n\n## Answer\n\nx\n"
-    )
     with pytest.raises(scout_ask.ScoutClientError, match="Front matter validation failed"):
-        scout_ask.verify_result_markdown(md, "req_status_check_02")
+        scout_ask.verify_result_markdown(
+            _result_md(request_id="req_status_check_02", status="weird"),
+            "req_status_check_02",
+        )
 
 
 def test_missing_front_matter_rejected():
     with pytest.raises(scout_ask.ScoutClientError, match="missing YAML front matter"):
         scout_ask.parse_front_matter("## Answer\n\nno front matter\n")
+
+
+def test_front_matter_closing_fence_must_be_own_line():
+    bad = (
+        "---\n"
+        "request_id: req_fence_check_01\n"
+        "status: ok\n"
+        "completed_at: 2026-12-12T15:00:00Z\n"
+        "sources_checked: []\n"
+        "---suffix\n\n## Answer\n\nx\n"
+    )
+    with pytest.raises(scout_ask.ScoutClientError, match="missing YAML front matter"):
+        scout_ask.parse_front_matter(bad)
+
+
+def test_verify_rejects_missing_sections_and_bad_completed_at():
+    missing = _result_md(body="## Answer\n\nonly answer\n")
+    with pytest.raises(scout_ask.ScoutClientError, match="missing required sections"):
+        scout_ask.verify_result_markdown(missing, "req_status_check_01")
+
+    empty = (
+        "---\n"
+        "request_id: req_status_check_01\n"
+        "status: ok\n"
+        "completed_at: 2026-12-12T15:00:00Z\n"
+        "sources_checked: []\n"
+        "---\n\n"
+    )
+    with pytest.raises(scout_ask.ScoutClientError, match="empty"):
+        scout_ask.verify_result_markdown(empty, "req_status_check_01")
+
+    bad_time = _result_md(completed_at="not-a-timestamp")
+    with pytest.raises(scout_ask.ScoutClientError, match="ISO-8601"):
+        scout_ask.verify_result_markdown(bad_time, "req_status_check_01")
+
+
+def test_sanitize_url_strips_sensitive_query_params():
+    dirty = (
+        "https://example.com/path?token=secret&keep=1&X-Amz-Signature=abc&sig=x#frag"
+    )
+    clean = scout_ask.sanitize_url(dirty)
+    assert "token=" not in clean
+    assert "sig=" not in clean
+    assert "X-Amz-Signature" not in clean
+    assert "keep=1" in clean
+    assert "#frag" not in clean
+
+
+def test_require_https_and_reject_redirect_handler():
+    scout_ask.require_https_url("https://example.com/hook")
+    scout_ask.require_https_url("http://localhost:8080/hook")
+    with pytest.raises(scout_ask.ScoutClientError, match="https"):
+        scout_ask.require_https_url("http://evil.example/hook")
+    handler = scout_ask._NoRedirectHandler()
+    with pytest.raises(scout_ask.ScoutClientError, match="redirect"):
+        handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/")
+
+
+def test_validate_positive_timeout_rejects_nan_inf_nonpositive():
+    with pytest.raises(scout_ask.ScoutClientError):
+        scout_ask.validate_positive_timeout(float("nan"), name="--poll-seconds")
+    with pytest.raises(scout_ask.ScoutClientError):
+        scout_ask.validate_positive_timeout(math.inf, name="--timeout-seconds")
+    with pytest.raises(scout_ask.ScoutClientError):
+        scout_ask.validate_positive_timeout(0, name="--poll-seconds")
+    with pytest.raises(scout_ask.ScoutClientError):
+        scout_ask.validate_positive_timeout(-1, name="--poll-seconds")
+    assert scout_ask.validate_positive_timeout(1.5, name="x") == 1.5
+
+
+def test_cli_rejects_bad_poll_seconds_before_network(capsys):
+    code = scout_ask.main(
+        ["--task", "x", "--request-id", "req_poll_bad_00001", "--poll-seconds", "nan"]
+    )
+    assert code == 2
+    assert "poll-seconds" in capsys.readouterr().err.lower()
 
 
 def test_mock_end_to_end(tmp_path, capsys):
@@ -166,21 +263,32 @@ def test_build_request_payload_from_file():
 
 
 def test_run_mock_rejects_spoofed_file(tmp_path):
+    """Preseed a spoofed outbox file and ensure mock polling rejects request_id mismatch."""
     payload = _valid_request(request_id="req_spoof_test_0001")
-    results = tmp_path / "results"
-    results.mkdir(parents=True)
     spoofed = (
         "---\n"
         "request_id: req_other_spoofed_id\n"
         "status: ok\n"
         "completed_at: 2026-12-12T15:00:00Z\n"
-        "sources_checked: []\n"
-        "---\n\n## Answer\n\nspoof\n"
+        "sources_checked:\n"
+        "  - https://example.com/\n"
+        "---\n\n"
+        "## Answer\n\nspoof\n\n"
+        "## Findings\n\n- x — https://example.com/\n\n"
+        "## Gaps\n\nnone\n"
     )
-    # Pre-write a spoofed file; run_mock overwrites with a correct mock result.
-    # Explicitly verify mismatch helper path:
     with pytest.raises(scout_ask.ScoutClientError, match="request_id mismatch"):
-        scout_ask.verify_result_markdown(spoofed, payload["request_id"])
+        scout_ask.run_mock(payload, out_dir=tmp_path, preseed_markdown=spoofed)
+
+
+def test_outbox_write_once_and_path_boundary(tmp_path):
+    md = _result_md(request_id="req_write_once_001")
+    path = outbox_write.write_outbox_result(tmp_path, "req_write_once_001", md)
+    assert path.is_file()
+    with pytest.raises(outbox_write.OutboxWriteError, match="write-once"):
+        outbox_write.write_outbox_result(tmp_path, "req_write_once_001", md)
+    with pytest.raises(outbox_write.OutboxWriteError):
+        outbox_write.outbox_result_path(tmp_path, "../escape01")
 
 
 def test_mock_preserves_numeric_request_id_and_colon_source(tmp_path):
@@ -205,11 +313,25 @@ def test_mock_preserves_numeric_request_id_and_colon_source(tmp_path):
     assert result.meta["sources_checked"] == ["example: hints"]
 
 
-def test_load_json_schema_from_packaged_resources():
-    schema = scout_ask.load_json_schema("request.schema.json")
+def test_load_json_schema_from_packaged_resources(tmp_path, monkeypatch):
+    """Force packaged-resource loading without depending on the checkout schema path."""
+    monkeypatch.delenv("SCOUT_KIT_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    # Point kit_root at an empty directory so checkout paths miss.
+    monkeypatch.setattr(scout_ask, "kit_root", lambda: tmp_path)
+    schema = scout_ask.load_json_schema("request.schema.json", prefer_packaged=True)
     assert schema["title"] == "ScoutWebhookRequest"
-    front = scout_ask.load_json_schema("result-frontmatter.schema.json")
+    front = scout_ask.load_json_schema(
+        "result-frontmatter.schema.json", prefer_packaged=True
+    )
     assert front["title"] == "ScoutResultFrontMatter"
+
+
+def test_resume_poll_requires_request_id():
+    with pytest.raises(scout_ask.ScoutClientError, match="request-id"):
+        scout_ask.build_request_payload(
+            scout_ask.build_parser().parse_args(["--resume-poll"])
+        )
 
 
 def test_live_mode_requires_env(monkeypatch):
