@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/StepSaz/grok-bot-outbox-kit/schema/result-frontmatter.schema.json",
+  "title": "ScoutResultFrontMatter",
+  "description": "YAML front matter required at the top of results/<request_id>.md in the outbox repository.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "status", "completed_at", "sources_checked"],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$",
+      "description": "Must exactly equal the request_id from the original webhook payload. Schema pattern uses ECMA-262 ^...$ for portability; Python clients re-validate with \\A...\\Z so trailing newlines are rejected."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "partial", "blocked", "login_required", "failed"],
+      "description": "Terminal outcome of the Scout run."
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC completion timestamp in ISO-8601 form (e.g. 2026-12-12T15:30:00Z)."
+    },
+    "sources_checked": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048
+      },
+      "maxItems": 200,
+      "description": "URLs or identifiers the Scout actually inspected."
+    }
+  }
+}

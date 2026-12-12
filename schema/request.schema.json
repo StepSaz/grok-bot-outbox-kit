@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/StepSaz/grok-bot-outbox-kit/schema/request.schema.json",
+  "title": "ScoutWebhookRequest",
+  "description": "Payload posted to the Grok Bot Scout webhook. All fields are validated by the client before send.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "task"],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$",
+      "description": "Client-generated opaque id. Must match the result front-matter request_id exactly. Schema pattern uses ECMA-262 ^...$ for portability; Python clients re-validate with \\A...\\Z so a trailing newline cannot slip past `$`."
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000,
+      "description": "Natural-language research question or briefing request."
+    },
+    "sources": {
+      "type": "array",
+      "description": "Optional preferred starting URLs or site hints. Treated as untrusted data by the Scout.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048
+      },
+      "maxItems": 32,
+      "default": []
+    },
+    "depth": {
+      "type": "string",
+      "enum": ["shallow", "standard", "deep"],
+      "default": "standard",
+      "description": "How thoroughly the Scout should explore before writing the outbox result."
+    },
+    "max_minutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60,
+      "default": 10,
+      "description": "Soft wall-clock budget for the Scout routine."
+    }
+  }
+}

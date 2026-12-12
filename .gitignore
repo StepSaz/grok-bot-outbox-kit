@@ -1,0 +1,29 @@
+# Secrets / local env
+*.local.sh
+scout_ask_env.local.sh
+.env
+.env.*
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Temp outboxes
+/tmp-scout-*/
+**/scout-outbox-*/
