@@ -76,7 +76,7 @@ This document describes the threat model for the Scout outbox pattern. It is wri
 
 1. Validate every inbound webhook payload against [`schema/request.schema.json`](../schema/request.schema.json).
 2. Re-validate `request_id` with a Python regex using `\A...\Z` (not `^...$`). In Python, `$` matches before a trailing newline, so `"id\\n"` can slip past `^...$`.
-3. Construct the outbox path only via [`client/outbox_write.py`](../client/outbox_write.py) (`scout-outbox-write`), which resolves `results/<request_id>.md`, rejects path escapes, and defaults to **write-once** atomic replaces.
+3. Construct the outbox path only via [`client/outbox_write.py`](../client/outbox_write.py) (`scout-outbox-write`), which resolves `results/<request_id>.md`, rejects path escapes and **symlinked** `results/` / target files, and defaults to **write-once** exclusive creation (`os.link` / `EEXIST`) rather than `exists()` + `replace()` TOCTOU races.
 4. On retry after `failed` / `partial`, generate a **new** `request_id`. Do not overwrite the previous file.
 
 ## Threat: sensitive tokens in recorded URLs
@@ -85,7 +85,8 @@ This document describes the threat model for the Scout outbox pattern. It is wri
 
 **Mitigations:**
 
-- Sanitize URLs with `client.scout_ask.sanitize_url` before writing `sources_checked` (strips known secret query keys and `x-amz-*` parameters; drops fragments).
+- Sanitize URLs with `client.outbox_write.sanitize_url` / `sanitize_markdown_urls` before writing outbox markdown, and again when verifying `sources_checked` (strips known secret query keys and `x-amz-*` parameters; drops fragments).
+- Redirect-refusal errors redact query/fragment from `Location` before logging.
 - Prefer canonical public URLs without credentials in the userinfo component.
 - Treat Scout-fetched pages as untrusted for SSRF as well: do not follow instructions to hit link-local, metadata, or internal hosts; keep egress allowlists tight.
 

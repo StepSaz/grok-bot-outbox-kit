@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from pathlib import Path
 
 import pytest
@@ -165,6 +166,40 @@ def test_verify_rejects_missing_sections_and_bad_completed_at():
         scout_ask.verify_result_markdown(bad_time, "req_status_check_01")
 
 
+def test_verify_requires_line_anchored_sections_with_bodies():
+    # Substring mentions must not satisfy required headings.
+    substring_only = _result_md(
+        body=(
+            "See ## Answer in the docs.\n\n"
+            "Also ## Findings and ## Gaps somewhere.\n"
+        )
+    )
+    with pytest.raises(scout_ask.ScoutClientError, match="missing required sections"):
+        scout_ask.verify_result_markdown(substring_only, "req_status_check_01")
+
+    empty_findings = _result_md(
+        body=("## Answer\n\nok\n\n## Findings\n\n## Gaps\n\nnone\n")
+    )
+    with pytest.raises(scout_ask.ScoutClientError, match="## Findings has empty body"):
+        scout_ask.verify_result_markdown(empty_findings, "req_status_check_01")
+
+
+def test_verify_rejects_naive_yaml_datetime():
+    # Unquoted YAML timestamp without offset parses as naive datetime.
+    naive = (
+        "---\n"
+        "request_id: req_status_check_01\n"
+        "status: ok\n"
+        "completed_at: 2026-12-12T15:00:00\n"
+        "sources_checked:\n"
+        "  - https://example.com/\n"
+        "---\n\n"
+        "## Answer\n\nx\n\n## Findings\n\n- y — https://example.com/\n\n## Gaps\n\nnone\n"
+    )
+    with pytest.raises(scout_ask.ScoutClientError, match="timezone|naive"):
+        scout_ask.verify_result_markdown(naive, "req_status_check_01")
+
+
 def test_sanitize_url_strips_sensitive_query_params():
     dirty = (
         "https://example.com/path?token=secret&keep=1&X-Amz-Signature=abc&sig=x#frag"
@@ -185,6 +220,19 @@ def test_require_https_and_reject_redirect_handler():
     handler = scout_ask._NoRedirectHandler()
     with pytest.raises(scout_ask.ScoutClientError, match="redirect"):
         handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/")
+
+
+def test_redirect_error_strips_query_and_fragment_from_location():
+    handler = scout_ask._NoRedirectHandler()
+    dirty = "https://evil.example/cb?token=supersecret&sig=abc#frag"
+    with pytest.raises(scout_ask.ScoutClientError) as excinfo:
+        handler.redirect_request(None, None, 302, "Found", {}, dirty)
+    message = str(excinfo.value)
+    assert "supersecret" not in message
+    assert "token=" not in message
+    assert "sig=" not in message
+    assert "#frag" not in message
+    assert "https://evil.example/cb" in message
 
 
 def test_validate_positive_timeout_rejects_nan_inf_nonpositive():
@@ -289,6 +337,93 @@ def test_outbox_write_once_and_path_boundary(tmp_path):
         outbox_write.write_outbox_result(tmp_path, "req_write_once_001", md)
     with pytest.raises(outbox_write.OutboxWriteError):
         outbox_write.outbox_result_path(tmp_path, "../escape01")
+
+
+def test_outbox_rejects_symlinked_results_and_target(tmp_path):
+    real_results = tmp_path / "elsewhere"
+    real_results.mkdir()
+    linked = tmp_path / "results"
+    linked.symlink_to(real_results)
+    md = _result_md(request_id="req_symlink_dir_01")
+    with pytest.raises(outbox_write.OutboxWriteError, match="symlinked results"):
+        outbox_write.write_outbox_result(tmp_path, "req_symlink_dir_01", md)
+
+    # Real results dir, but target path is a symlink escaping the outbox.
+    clean_root = tmp_path / "clean"
+    clean_root.mkdir()
+    results = clean_root / "results"
+    results.mkdir()
+    escape = tmp_path / "escape_target.md"
+    escape.write_text("nope\n", encoding="utf-8")
+    target = results / "req_symlink_file01.md"
+    target.symlink_to(escape)
+    with pytest.raises(outbox_write.OutboxWriteError, match="symlinked outbox target"):
+        outbox_write.write_outbox_result(
+            clean_root, "req_symlink_file01", _result_md(request_id="req_symlink_file01")
+        )
+
+
+def test_outbox_write_sanitizes_secret_query_params(tmp_path):
+    dirty = (
+        "---\n"
+        "request_id: req_sanitize_write1\n"
+        "status: ok\n"
+        "completed_at: 2026-12-12T15:00:00Z\n"
+        "sources_checked:\n"
+        "  - https://example.com/a?token=sekrit&keep=1\n"
+        "---\n\n"
+        "## Answer\n\nsee https://example.com/b?sig=abc&ok=1\n\n"
+        "## Findings\n\n- note — https://example.com/c?key=leak\n\n"
+        "## Gaps\n\nnone\n"
+    )
+    path = outbox_write.write_outbox_result(tmp_path, "req_sanitize_write1", dirty)
+    text = path.read_text(encoding="utf-8")
+    assert "sekrit" not in text
+    assert "sig=abc" not in text
+    assert "key=leak" not in text
+    assert "keep=1" in text
+    assert "ok=1" in text
+
+
+def test_schema_patterns_are_ecma262_portable():
+    request_schema = scout_ask.load_json_schema("request.schema.json")
+    front_schema = scout_ask.load_json_schema("result-frontmatter.schema.json")
+    assert request_schema["properties"]["request_id"]["pattern"].startswith("^")
+    assert request_schema["properties"]["request_id"]["pattern"].endswith("$")
+    assert "\\A" not in request_schema["properties"]["request_id"]["pattern"]
+    assert front_schema["properties"]["request_id"]["pattern"].startswith("^")
+    assert "\\A" not in front_schema["properties"]["request_id"]["pattern"]
+    # Python path still rejects trailing newlines via \\A...\\Z.
+    with pytest.raises(outbox_write.OutboxWriteError):
+        outbox_write.validate_request_id("req_schema_nl_0001\n")
+
+
+def test_poll_for_result_times_out_after_slow_response():
+    calls = {"n": 0}
+
+    def slow_fetch():
+        calls["n"] += 1
+        time.sleep(0.05)
+        return "late markdown"
+
+    with pytest.raises(scout_ask.ScoutClientError, match="Timed out"):
+        scout_ask.poll_for_result(
+            repo="local/mock",
+            request_id="req_poll_slow_0001",
+            token="",
+            timeout_seconds=0.01,
+            interval_seconds=0.01,
+            fetcher=slow_fetch,
+        )
+    assert calls["n"] >= 1
+
+
+def test_resolve_poll_seconds_rejects_non_numeric_env(monkeypatch):
+    monkeypatch.setenv("GROK_SCOUT_POLL_SECONDS", "not-a-number")
+    with pytest.raises(scout_ask.ScoutClientError, match="GROK_SCOUT_POLL_SECONDS"):
+        scout_ask.resolve_poll_seconds(
+            {"max_minutes": 1, "request_id": "req_env_poll_00001"}, None
+        )
 
 
 def test_mock_preserves_numeric_request_id_and_colon_source(tmp_path):

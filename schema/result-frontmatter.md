@@ -19,7 +19,7 @@ Every Scout outbox file (`results/<request_id>.md`) MUST begin with YAML front m
 | `partial` | Useful findings, but incomplete coverage | Review `## Gaps` before acting |
 | `blocked` | Content unreachable (paywall, geo, robot gate) without login | Retry later or provide alternate sources |
 | `login_required` | Auth wall prevented read-only access | Do not ask Scout to log in; supply public URLs |
-| `failed` | Routine error, timeout, or invalid input | Inspect gaps/body; may safely retry with same or new `request_id` |
+| `failed` | Routine error, timeout, or invalid input | Inspect gaps/body; retry with a **new** `request_id` (write-once — do not overwrite) |
 
 ## Example
 
@@ -46,10 +46,10 @@ sources_checked:
 ## Validation rules for clients
 
 1. Parse YAML between opening/closing `---` fences where the closing `---` is alone on its line (`\n---[ \t]*(?:\n|\Z)`).
-2. Validate against the JSON Schema (Draft 2020-12). Use `\A...\Z` for `request_id` so trailing newlines are rejected under Python’s `re`.
+2. Validate against the JSON Schema (Draft 2020-12). Schemas use portable `^...$` patterns; Python clients additionally enforce `request_id` with `\A...\Z` so trailing newlines are rejected.
 3. Assert `frontmatter.request_id == expected_request_id`.
 4. Reject unknown `status` values.
-5. Parse `completed_at` as a real timezone-aware ISO-8601 timestamp.
-6. Require non-empty body sections `## Answer`, `## Findings`, and `## Gaps`.
+5. Parse `completed_at` as a real timezone-aware ISO-8601 timestamp (reject naive YAML datetimes).
+6. Require line-anchored headings `## Answer`, `## Findings`, and `## Gaps`, each with non-empty body content.
 7. Treat “verified” as schema + correlation checks only — the markdown body remains untrusted data.
-8. Sanitize URLs recorded in `sources_checked` (strip secret query parameters).
+8. Sanitize URLs recorded in `sources_checked` and committed markdown (strip secret query parameters).

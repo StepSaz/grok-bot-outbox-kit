@@ -29,13 +29,16 @@ import yaml
 from client.outbox_write import (
     REQUEST_ID_RE,
     OutboxWriteError,
+    sanitize_sources,
+    sanitize_url,
     validate_request_id,
     write_outbox_result,
 )
 
 # Closing --- must be alone on its line (not ``---suffix``).
 FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
-REQUIRED_BODY_SECTIONS = ("## Answer", "## Findings", "## Gaps")
+REQUIRED_SECTION_NAMES = ("Answer", "Findings", "Gaps")
+_NEXT_HEADING_RE = re.compile(r"(?m)^## ")
 VALID_STATUSES = frozenset({"ok", "partial", "blocked", "login_required", "failed"})
 KEYCHAIN_SERVICE = "grok-bot-outbox-kit"
 KEYCHAIN_ACCOUNTS = {
@@ -44,30 +47,6 @@ KEYCHAIN_ACCOUNTS = {
     "GROK_OUTBOX_REPO": "grok-outbox-repo",
     "GITHUB_TOKEN": "github-token",
 }
-SENSITIVE_QUERY_KEYS = frozenset(
-    {
-        "token",
-        "access_token",
-        "auth",
-        "authorization",
-        "api_key",
-        "apikey",
-        "key",
-        "sig",
-        "signature",
-        "x-amz-signature",
-        "x-amz-credential",
-        "x-amz-security-token",
-        "awsaccesskeyid",
-        "password",
-        "secret",
-        "client_secret",
-        "refresh_token",
-        "id_token",
-        "session",
-        "sessionid",
-    }
-)
 MAX_HTTP_TIMEOUT = 60.0
 
 
@@ -75,12 +54,34 @@ class ScoutClientError(Exception):
     """User-facing client error."""
 
 
+def _safe_url_for_log(url: str) -> str:
+    """Redact query/fragment from URLs embedded in error messages."""
+    text = str(url).strip()
+    if not text:
+        return text
+    try:
+        cleaned = sanitize_url(text)
+    except Exception:
+        cleaned = text
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme in {"http", "https"}:
+        # Drop any residual query/fragment even if sanitize_url left non-secret params.
+        return urllib.parse.urlunparse(
+            (parsed.scheme, parsed.netloc, parsed.path, "", "", "")
+        )
+    # Non-URL Location values: strip after ? or # to avoid leaking tokens in logs.
+    for sep in ("?", "#"):
+        if sep in cleaned:
+            cleaned = cleaned.split(sep, 1)[0]
+    return cleaned
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Reject redirects so Authorization headers are never forwarded."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
         raise ScoutClientError(
-            f"Refusing HTTP redirect ({code}) to {newurl!r}; "
+            f"Refusing HTTP redirect ({code}) to {_safe_url_for_log(newurl)!r}; "
             "Authorization must not follow redirects"
         )
 
@@ -170,38 +171,6 @@ def require_https_url(url: str, *, allow_localhost_http: bool = True) -> str:
     )
 
 
-def sanitize_url(value: str) -> str:
-    """Strip sensitive query parameters from URLs recorded in sources_checked."""
-    text = value.strip()
-    if not text:
-        return text
-    parsed = urllib.parse.urlparse(text)
-    if parsed.scheme not in {"http", "https"}:
-        # Non-URL hints (plain site names) pass through unchanged.
-        return text
-    query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    cleaned = [
-        (k, v)
-        for k, v in query
-        if k.lower() not in SENSITIVE_QUERY_KEYS
-        and not k.lower().startswith("x-amz-")
-    ]
-    return urllib.parse.urlunparse(
-        (
-            parsed.scheme,
-            parsed.netloc,
-            parsed.path,
-            parsed.params,
-            urllib.parse.urlencode(cleaned),
-            "",  # drop fragments
-        )
-    )
-
-
-def sanitize_sources(sources: list[str]) -> list[str]:
-    return [sanitize_url(s) for s in sources]
-
-
 def validate_request(payload: dict[str, Any]) -> dict[str, Any]:
     schema = load_json_schema("request.schema.json")
     validator = jsonschema.Draft202012Validator(schema)
@@ -229,12 +198,22 @@ def validate_request(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _json_safe(value: Any) -> Any:
-    """Normalize YAML-parsed values so JSON Schema sees JSON-compatible types."""
+    """Normalize YAML-parsed values so JSON Schema sees JSON-compatible types.
+
+    Naive ``datetime`` objects (no timezone) are rejected — YAML unquoted
+    timestamps often parse without an offset, and silently attaching UTC would
+    hide that ambiguity.
+    """
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=UTC)
+            raise ScoutClientError(
+                "timestamp must include a timezone offset or Z "
+                f"(naive datetime rejected: {value.isoformat()!r})"
+            )
         return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if isinstance(value, date):
+        # Plain dates are not valid completed_at; keep as ISO date string so
+        # schema / parse_iso8601 can reject them explicitly.
         return value.isoformat()
     if isinstance(value, dict):
         return {str(k): _json_safe(v) for k, v in value.items()}
@@ -275,14 +254,37 @@ def parse_front_matter(markdown: str) -> tuple[dict[str, Any], str]:
 
 
 def require_body_sections(body: str) -> None:
+    """Require line-anchored ``## Answer`` / ``## Findings`` / ``## Gaps`` with bodies.
+
+    Substring mentions inside paragraphs do not count. Each heading must be alone
+    on its line and followed by non-empty content before the next ``##`` heading
+    (or end of body).
+    """
     stripped = body.strip()
     if not stripped:
         raise ScoutClientError("Result body is empty")
-    missing = [section for section in REQUIRED_BODY_SECTIONS if section not in body]
+
+    positions: dict[str, re.Match[str]] = {}
+    missing: list[str] = []
+    for name in REQUIRED_SECTION_NAMES:
+        pattern = re.compile(rf"(?m)^## {re.escape(name)}[ \t]*$")
+        match = pattern.search(body)
+        heading = f"## {name}"
+        if match is None:
+            missing.append(heading)
+            continue
+        positions[name] = match
     if missing:
         raise ScoutClientError(
             "Result body missing required sections: " + ", ".join(missing)
         )
+
+    for name, match in positions.items():
+        start = match.end()
+        next_heading = _NEXT_HEADING_RE.search(body, start)
+        end = next_heading.start() if next_heading else len(body)
+        if not body[start:end].strip():
+            raise ScoutClientError(f"Required section ## {name} has empty body")
 
 
 def validate_front_matter(
@@ -528,12 +530,14 @@ def poll_for_result(
     delay = interval_seconds
     while True:
         text = fetch()
-        if text is not None:
-            return text
+        # Check after the response as well: a slow read that overruns the budget
+        # is still a timeout even if bytes arrived.
         if time.monotonic() >= deadline:
             raise ScoutClientError(
                 f"Timed out after {timeout_seconds:.0f}s waiting for results/{request_id}.md"
             )
+        if text is not None:
+            return text
         time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
         delay = min(delay * 1.5, 15.0)
 
@@ -541,9 +545,10 @@ def poll_for_result(
 def verify_result_markdown(markdown: str, expected_request_id: str) -> ScoutResult:
     """Verify schema, request_id correlation, ISO timestamps, and required sections.
 
-    ``verified`` means front-matter schema + ``request_id`` match + required section
-    headings are present. The markdown body outside those checks remains untrusted
-    data (fetched research content) and must not be treated as instructions.
+    ``verified`` means front-matter schema + ``request_id`` match + line-anchored
+    ``## Answer`` / ``## Findings`` / ``## Gaps`` headings each have non-empty
+    bodies. The markdown body outside those checks remains untrusted data
+    (fetched research content) and must not be treated as instructions.
     """
     meta, body = parse_front_matter(markdown)
     meta = validate_front_matter(meta, expected_request_id=expected_request_id)
@@ -630,7 +635,15 @@ def resolve_poll_seconds(
         return validate_positive_timeout(poll_seconds, name="--poll-seconds")  # type: ignore[return-value]
     env_poll = os.environ.get("GROK_SCOUT_POLL_SECONDS")
     if env_poll:
-        return validate_positive_timeout(float(env_poll), name="GROK_SCOUT_POLL_SECONDS")  # type: ignore[return-value]
+        try:
+            parsed = float(env_poll)
+        except ValueError as exc:
+            raise ScoutClientError(
+                f"GROK_SCOUT_POLL_SECONDS must be a finite number > 0 (got {env_poll!r})"
+            ) from exc
+        return validate_positive_timeout(
+            parsed, name="GROK_SCOUT_POLL_SECONDS"
+        )  # type: ignore[return-value]
     return float(payload["max_minutes"]) * 60.0 + 60.0
 
 

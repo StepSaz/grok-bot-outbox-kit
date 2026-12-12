@@ -77,7 +77,7 @@ Commit message format: `scout: <request_id> <status>`
 ## Idempotency and retries
 
 - **Client:** Prefer a fresh `request_id` per logical ask.
-- **Write-once:** `client/outbox_write.py` refuses to overwrite an existing `results/<request_id>.md`. If a prior run wrote `status: failed` (or any terminal file), **retry with a new `request_id`** — do not expect overwrite.
+- **Write-once:** `client/outbox_write.py` creates `results/<request_id>.md` exclusively (hard-link publish; rejects symlinked `results/`). If a prior run wrote `status: failed` (or any terminal file), **retry with a new `request_id`** — do not expect overwrite.
 - **Resume vs submit:** `scout-ask` posts a webhook on a normal live run. Use `--resume-poll --request-id …` to poll an existing id without submitting again. Reusing an id on a fresh `run_live` may surface the old file if the Scout is write-once.
 - **Webhook transport retries:** Safe when Scout write-once holds and clients correlate by `request_id`.
 

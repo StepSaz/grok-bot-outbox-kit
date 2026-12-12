@@ -11,8 +11,8 @@
       "type": "string",
       "minLength": 8,
       "maxLength": 128,
-      "pattern": "\\A[A-Za-z0-9][A-Za-z0-9._-]{7,127}\\Z",
-      "description": "Must exactly equal the request_id from the original webhook payload. Use \\A...\\Z so trailing newlines are rejected under Python's re engine."
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$",
+      "description": "Must exactly equal the request_id from the original webhook payload. Schema pattern uses ECMA-262 ^...$ for portability; Python clients re-validate with \\A...\\Z so trailing newlines are rejected."
     },
     "status": {
       "type": "string",
