@@ -1,0 +1,10 @@
+{
+  "request_id": "req_20261212_hn_demo_01",
+  "task": "EXAMPLE DATA ONLY. Summarize the main technology themes on the Hacker News front page and note one concrete example story URL for each theme. Prefer primary discussion links from news.ycombinator.com.",
+  "sources": [
+    "https://news.ycombinator.com/",
+    "https://news.ycombinator.com/newest"
+  ],
+  "depth": "standard",
+  "max_minutes": 8
+}
